@@ -1,17 +1,75 @@
 # AI Nextus Server
 
-A C++17 server for running AI models as Docker containers on your own machine.
-It downloads, starts, stops and removes model containers, and forwards HTTP
-requests to the running models over ZeroMQ.
+**Download, run and use AI models on your own machine, through one simple HTTP API.**
 
-The web interface lives in a separate repository:
+AI Nextus Server is a C++17 backend that manages AI models packaged as Docker
+containers. It downloads a model, starts it, gives it an API address, and passes
+your requests to it. You never deal with the model's Python version, libraries or
+ports.
+
+It is one half of AI Nextus. The web interface is
 [ainextus-dashboard](https://github.com/abdurrahimbsrn/ainextus-dashboard).
 
+![AI Nextus dashboard](https://raw.githubusercontent.com/abdurrahimbsrn/ainextus-dashboard/master/docs/models.png)
+
+## Why it was built
+
+Trying out an AI model is often harder than using it:
+
+- **Every model has its own dependencies.** Framework, library and Python
+  versions clash as soon as you run more than one.
+- **Sensitive data cannot always leave the building.** Sending it to a cloud API
+  is not an option for many teams.
+- **Every model is called differently**, so each integration starts from scratch.
+
+AI Nextus answers this with three ideas:
+
+| Problem | Approach |
+|---|---|
+| Conflicting dependencies | Each model runs isolated in its own Docker container |
+| Data privacy | Models run locally; requests go to a container on your machine |
+| Different interfaces | Every model is reached at `POST /ainextus/{container}` |
+
+It is aimed at developers, researchers and teams who want to prototype with AI
+models or add them to their own software without relying on a cloud service.
+
+## What it does
+
+- Downloads, starts, stops and deletes model containers
+- Picks a free port for each model and hides it behind a fixed address
+- Forwards HTTP requests to the model over ZeroMQ and returns its reply
+- Rescans Docker, so models started or removed elsewhere show up correctly
+- Reports CPU, memory, model disk usage, uptime and request counts
+
+## How it works
+
 ```
-dashboard / client --HTTP--> AI Nextus Server --ZeroMQ--> model container
-                                    |
-                                    +--docker CLI--> pull / run / stop / rmi
+ dashboard or your app
+          |
+          |  HTTP (port 8300)
+          v
+ +---------------------+   docker CLI    +--------+
+ |  AI Nextus Server   | --------------> | Docker |
+ +---------------------+  pull/run/stop  +--------+
+          |
+          |  ZeroMQ (automatically chosen port)
+          v
+ +---------------------+
+ |   model container   |  listens on port 5555 inside
+ +---------------------+
 ```
+
+1. You ask the server to start a model.
+2. It finds a free port and runs the model's container on it.
+3. You send a request to `/ainextus/{container}`.
+4. The server passes the body to the model unchanged and returns the answer.
+
+## Included models
+
+| Model | Task | Approx. size | Source |
+|---|---|---|---|
+| TinyLlama 1.1B Chat | Chat and text generation | 11.3 GB | [TinyLlama-ZMQ-Server](https://github.com/abdurrahimbsrn/TinyLlama-ZMQ-Server) |
+| YOLOv5s-Face | Face detection | 5.2 GB | [YOLOv5-Face-Detection-Docker-Service](https://github.com/abdurrahimbsrn/YOLOv5-Face-Detection-Docker-Service) |
 
 ## Security
 
@@ -48,6 +106,32 @@ docker run --rm --network host \
   -v /var/run/docker.sock:/var/run/docker.sock ainextus-server
 ```
 
+## Example: from download to answer
+
+With the server running:
+
+```bash
+# Sync the model list with what is really on this machine
+curl -X POST http://localhost:8300/system/scan
+
+# Download and start TinyLlama (id 1); the download takes a while
+curl -X POST http://localhost:8300/api/download-model \
+  -H "Content-Type: application/json" -d '{"id": 1}'
+curl -X POST http://localhost:8300/api/start-model \
+  -H "Content-Type: application/json" -d '{"id": 1}'
+
+# Ask it something
+curl -X POST http://localhost:8300/ainextus/tinyllama \
+  -d '{"prompt": [{"role": "user", "content": "What is Docker?"}], "max_tokens": 60}'
+```
+
+The reply is JSON with the text in `response`. The first answer can take longer
+while the model loads.
+
+Face detection works the same way: start model `3`, then send
+`{"image_base64": "..."}` to `/ainextus/yolov5s-face`. It returns the
+coordinates and confidence of each face.
+
 ## Configuration
 
 | Variable | Default | Purpose |
@@ -78,6 +162,30 @@ can be run.
 Add an entry to `src/storage/models.json`. The server runs
 `ainextus/<container>:latest`, so the image must have that name, and it must
 listen for ZeroMQ requests (REP socket) on port 5555.
+
+## Project structure
+
+```
+src/
+├── controller/   HTTP endpoints
+├── service/      Business logic; one handler per model operation
+├── client/       Docker CLI and ZeroMQ clients
+├── storage/      Model list in memory and in models.json
+├── dto/          JSON request and response types
+└── util/         System metrics and environment variables
+```
+
+## Limitations
+
+- No authentication (see [Security](#security)).
+- Containers are started without GPU access, so models run on the CPU.
+- One container per model.
+- Linux only: system metrics are read from `/proc`.
+
+## Built with
+
+C++17, [oatpp](https://github.com/oatpp/oatpp),
+[ZeroMQ](https://zeromq.org), Docker and CMake.
 
 ## License
 
